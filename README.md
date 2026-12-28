@@ -126,7 +126,7 @@ src/
     venues/page.tsx        Veranstalter-Übersicht (Filter, Suche)
     venues/new/page.tsx     Veranstalter anlegen
     venues/[id]/page.tsx    Veranstalter-Detail/Bearbeiten
-    venues/suche/page.tsx   Neue Veranstalter finden (Google-Maps-Suche)
+    venues/suche/page.tsx   Veranstalter finden (eigene DB + Google, Zeitraum/Umkreis)
     pipeline/page.tsx       Kanban-Pipeline (Drag & Drop)
     bands/page.tsx           Bands-Übersicht
     bands/[id]/page.tsx      Band-Stammdaten, E-Mail & Materialien (Stage Rider, EPK, YouTube, ...)
@@ -207,6 +207,31 @@ anlegen (Website/Telefon werden übernommen, Termin/Adresse/Kategorie/Bewertung/
 Ausschnitt landen in den Notizen). Bereits vorhandene Veranstalter mit demselben
 Namen werden nicht doppelt angelegt, sondern verlinkt. Kosten pro Suche: 1 API-Call
 mit festem Typ (ggf. +1 bei Fallback), bis zu 3 ohne festen Typ.
+
+### Zeitraum und Umkreis (Migration 0047)
+
+Die Suche kennt zusätzlich **Zeitraum (von/bis)** und **Umkreis (10–200 km)** um
+den eingegebenen Ort. Zwei Quellen, in dieser Reihenfolge:
+
+1. **Eigene Datenbank** (kostenlos): Veranstalter im Umkreis bzw. am Ort, mit
+   Entfernung und Pipeline-Status je Band. Vergangene Termine von Festivals/
+   Stadtfesten werden aufs Suchjahr übertragen und als „(Vorjahr)" markiert –
+   das Stadtfest vom 12.07.2026 ist ein Kandidat für Juli 2027.
+2. **Google via SerpApi**: Google Events kennt keine exakten Datumsfilter, daher
+   wandert jeder Monat des Zeitraums als „Juli 2027" in den Suchtext (max. 3
+   Monate je Suche = 3 Events-Aufrufe). Treffer mit erkennbarem Datum außerhalb
+   des Zeitraums werden ausgeblendet, Treffer ohne Datum bleiben mit Hinweis.
+   Google Maps bekommt den Mittelpunkt als Kartenausschnitt (`ll=@lat,lng,zoom`).
+   Treffer außerhalb des Umkreises fallen weg, sobald ihre Entfernung bekannt ist.
+
+**Koordinaten** (`venues.lat/lng`) kommen aus Google-Maps-Treffern oder per
+Geokodierung über [Nominatim](https://nominatim.org) (OpenStreetMap, kostenlos,
+kein Schlüssel, max. 1 Anfrage/s). Geokodiert wird beim Anlegen und bei
+Adressänderungen; für den Bestand gibt es auf der Suchseite den Knopf
+„Koordinaten jetzt ergänzen". Jede Adresse wird nur einmal nachgeschlagen
+(`geo_cache`), SerpApi-Antworten liegen 7 Tage im `recherche_cache` – gleiche
+Suchen kosten kein Kontingent. Die Suchseite setzt `maxDuration = 60`, weil eine
+Suche mit Zeitraum mehrere Anfragen nacheinander stellt.
 
 ## Bands & Materialien
 

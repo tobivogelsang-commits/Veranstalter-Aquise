@@ -1023,3 +1023,16 @@ export async function getBandMitgliederAnzahlProBand(): Promise<Record<string, n
 }
 
 export type { Database };
+
+// Veranstalter mit Ort, aber ohne Geokodierungsversuch (Bestand vor Migration
+// 0047). Die Suchseite bietet dafür einen Nachzieh-Knopf an.
+export async function getAnzahlOhneKoordinaten(): Promise<number> {
+  const { count, error } = await supabase
+    .from("venues")
+    .select("id", { count: "exact", head: true })
+    .is("geokodiert_am", null)
+    .not("ort", "is", null);
+  // Migration 0047 noch nicht eingespielt -> Seite trotzdem anzeigen.
+  if (error) return 0;
+  return count ?? 0;
+}

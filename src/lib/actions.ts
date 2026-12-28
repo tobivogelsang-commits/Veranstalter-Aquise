@@ -9,11 +9,12 @@ import { redirect } from "next/navigation";
 import { supabaseAdmin, supabaseAdmin as supabase } from "@/lib/supabaseAdmin";
 import { requireAdmin, requireFreigabe } from "@/lib/authServer";
 import { BILD_BUCKET } from "@/lib/storage";
-import { ALLE_BANDS_PARAM, EVENT_TYPEN } from "@/lib/constants";
+import { ALLE_BANDS_PARAM } from "@/lib/constants";
 import { extrahiereStrasse } from "@/lib/adresse";
 import { loeseGigAnfrageAus, schliesseOffeneGigAnfrage } from "@/lib/teamPush";
 import { setzeStatusVorwaerts } from "@/lib/statusActions";
 import { findeSperren } from "@/lib/sperrliste";
+import { brauchtGeokodierung, geokodiereVenue } from "@/lib/geokodierung";
 import type { GigAnsprechpartner, Status, VenueTyp } from "@/lib/database.types";
 
 function str(formData: FormData, key: string): string | null {
@@ -149,6 +150,9 @@ export async function createVenue(formData: FormData) {
 
   if (error) throw new Error(error.message);
 
+  // Koordinaten für die Umkreissuche - Fehlschlag ist still, Speichern zählt.
+  await geokodiereVenue(venue.id, felder.strasse, felder.ort);
+
   const { data: bands } = await supabase.from("bands").select("id");
   await syncBandZuordnungen(venue.id, (bands ?? []).map((b) => b.id), formData, []);
 
@@ -170,11 +174,23 @@ export async function autosaveVenue(
   const felder = venueFieldsFromForm(formData);
   if (!felder.name) return { ok: false, fehler: "Name ist ein Pflichtfeld." };
 
+  // Vorher lesen, um nur bei geänderter Adresse neu zu geokodieren - das
+  // Autosave schickt bei jedem Feld-Blur die komplette Adresse mit.
+  const { data: vorher } = await supabase
+    .from("venues")
+    .select("strasse, ort, geokodiert_am")
+    .eq("id", venueId)
+    .maybeSingle();
+
   const { error } = await supabase
     .from("venues")
     .update({ ...felder, updated_at: new Date().toISOString() })
     .eq("id", venueId);
   if (error) return { ok: false, fehler: error.message };
+
+  if (!vorher || brauchtGeokodierung(vorher, felder)) {
+    await geokodiereVenue(venueId, felder.strasse, felder.ort);
+  }
 
   const { data: bands } = await supabase.from("bands").select("id");
   const { data: bestehende } = await supabase
@@ -635,284 +651,7 @@ export async function rechercheKontakt(
   return { ok: true, daten };
 }
 
-export type RechercheTreffer = {
-  title: string;
-  typen: string | null;
-  adresse: string | null;
-  telefon: string | null;
-  website: string | null;
-  rating: number | null;
-  reviews: number | null;
-  datum: string | null;
-  // Separat von "datum" (Anzeige-Text wie "Heute, 12:00–23:59 Uhr" oder "Sa,
-  // 12:00–22:00 Uhr" - bei nahen Terminen oft ohne Tag/Monat, damit für die
-  // automatische Datums-Erkennung unbrauchbar). Google Events liefert
-  // zusätzlich date.start_date (z. B. "Jul 25"), das zuverlässig ein
-  // erkennbares Datum enthält.
-  datumStart: string | null;
-  beschreibung: string | null;
-  quelleEngine: "events" | "maps" | "web";
-};
-
-export type VeranstalterSucheResult =
-  | { ok: true; treffer: RechercheTreffer[]; hinweis?: string }
-  | { ok: false; fehler: string; leer?: boolean };
-
-// Festival/Stadtfest sind wiederkehrende, datierte Veranstaltungen -> Google
-// Events (mit Termin). Club/Firmenevent/Hochzeit/Sonstiges sind feste
-// Locations -> Google Maps (mit Adresse/Kategorie, aber ohne Termin).
-async function sucheGoogleEvents(
-  query: string,
-  apiKey: string
-): Promise<VeranstalterSucheResult> {
-  const url = new URL("https://serpapi.com/search.json");
-  url.searchParams.set("engine", "google_events");
-  url.searchParams.set("q", query);
-  url.searchParams.set("hl", "de");
-  url.searchParams.set("gl", "de");
-  url.searchParams.set("api_key", apiKey);
-
-  let response: Response;
-  try {
-    response = await fetch(url.toString());
-  } catch {
-    return { ok: false, fehler: "SerpApi war nicht erreichbar." };
-  }
-  if (!response.ok) {
-    return { ok: false, fehler: `SerpApi-Fehler (${response.status}).` };
-  }
-
-  const json = await response.json();
-  const ergebnisse = Array.isArray(json.events_results) ? json.events_results : [];
-
-  if (ergebnisse.length === 0) {
-    return { ok: false, fehler: "Keine Google-Events-Treffer.", leer: true };
-  }
-
-  const treffer: RechercheTreffer[] = ergebnisse.slice(0, 20).map(
-    (r: {
-      title?: string;
-      address?: string[];
-      link?: string;
-      date?: { when?: string; start_date?: string };
-      venue?: { name?: string; rating?: number };
-      description?: string;
-    }) => ({
-      title: r.title ?? "Unbenannt",
-      typen: r.venue?.name ?? null,
-      adresse: Array.isArray(r.address) ? r.address.join(", ") : null,
-      telefon: null,
-      website: r.link ?? null,
-      rating: typeof r.venue?.rating === "number" ? r.venue.rating : null,
-      reviews: null,
-      datum: r.date?.when ?? null,
-      datumStart: r.date?.start_date ?? null,
-      beschreibung: r.description ?? null,
-      quelleEngine: "events" as const,
-    })
-  );
-
-  return { ok: true, treffer };
-}
-
-async function sucheGoogleMaps(
-  query: string,
-  apiKey: string
-): Promise<VeranstalterSucheResult> {
-  const url = new URL("https://serpapi.com/search.json");
-  url.searchParams.set("engine", "google_maps");
-  url.searchParams.set("q", query);
-  url.searchParams.set("type", "search");
-  url.searchParams.set("hl", "de");
-  url.searchParams.set("gl", "de");
-  url.searchParams.set("api_key", apiKey);
-
-  let response: Response;
-  try {
-    response = await fetch(url.toString());
-  } catch {
-    return { ok: false, fehler: "SerpApi war nicht erreichbar." };
-  }
-  if (!response.ok) {
-    return { ok: false, fehler: `SerpApi-Fehler (${response.status}).` };
-  }
-
-  const json = await response.json();
-  const ergebnisse = Array.isArray(json.local_results) ? json.local_results : [];
-
-  if (ergebnisse.length === 0) {
-    return { ok: false, fehler: "Keine Ergebnisse gefunden.", leer: true };
-  }
-
-  const treffer: RechercheTreffer[] = ergebnisse.slice(0, 20).map(
-    (r: {
-      title?: string;
-      types?: string[];
-      type?: string;
-      address?: string;
-      phone?: string;
-      website?: string;
-      rating?: number;
-      reviews?: number;
-      description?: string;
-    }) => ({
-      title: r.title ?? "Unbenannt",
-      typen: Array.isArray(r.types) ? r.types.join(", ") : r.type ?? null,
-      adresse: r.address ?? null,
-      telefon: r.phone ?? null,
-      website: r.website ?? null,
-      rating: typeof r.rating === "number" ? r.rating : null,
-      reviews: typeof r.reviews === "number" ? r.reviews : null,
-      datum: null,
-      datumStart: null,
-      beschreibung: r.description ?? null,
-      quelleEngine: "maps" as const,
-    })
-  );
-
-  return { ok: true, treffer };
-}
-
-// Fallback für Festival/Stadtfest, wenn Google Events nichts findet: viele
-// kleinere/wiederkehrende Stadtfeste (z. B. kostenlose wöchentliche Reihen)
-// sind dort nicht gelistet, tauchen aber in der normalen Websuche auf
-// (offizielle Seite, Lokalpresse, Facebook) - Termine dann nur als Text im
-// Ausschnitt statt strukturiert.
-async function sucheGoogleWeb(
-  query: string,
-  apiKey: string
-): Promise<VeranstalterSucheResult> {
-  const url = new URL("https://serpapi.com/search.json");
-  url.searchParams.set("engine", "google");
-  url.searchParams.set("q", query);
-  url.searchParams.set("hl", "de");
-  url.searchParams.set("gl", "de");
-  url.searchParams.set("num", "10");
-  url.searchParams.set("api_key", apiKey);
-
-  let response: Response;
-  try {
-    response = await fetch(url.toString());
-  } catch {
-    return { ok: false, fehler: "SerpApi war nicht erreichbar." };
-  }
-  if (!response.ok) {
-    return { ok: false, fehler: `SerpApi-Fehler (${response.status}).` };
-  }
-
-  const json = await response.json();
-  const ergebnisse = Array.isArray(json.organic_results) ? json.organic_results : [];
-
-  if (ergebnisse.length === 0) {
-    return { ok: false, fehler: "Keine Ergebnisse gefunden." };
-  }
-
-  const treffer: RechercheTreffer[] = ergebnisse.slice(0, 10).map(
-    (r: { title?: string; link?: string; snippet?: string }) => ({
-      title: r.title ?? "Unbenannt",
-      typen: null,
-      adresse: null,
-      telefon: null,
-      website: r.link ?? null,
-      rating: null,
-      reviews: null,
-      datum: null,
-      datumStart: null,
-      beschreibung: r.snippet ?? null,
-      quelleEngine: "web" as const,
-    })
-  );
-
-  return { ok: true, treffer };
-}
-
-// Ohne festgelegten Typ (Nutzer hat z. B. nur einen Veranstaltungsnamen
-// gesehen und weiß nicht, ob es ein Festival, Stadtfest oder Club ist): keine
-// der drei Quellen ist zuverlässig immer die richtige (Events findet z. B.
-// generische Events in der Nähe statt des gesuchten Namens, Maps findet
-// Locations aber keine Termine, Websuche findet fast alles per Name aber
-// unstrukturiert) - deshalb alle drei parallel abfragen und kombiniert
-// anzeigen, statt zu raten. Kostet bis zu 3 API-Calls statt 1.
-async function sucheAutoAlleTypen(
-  query: string,
-  apiKey: string
-): Promise<VeranstalterSucheResult> {
-  const [events, maps, web] = await Promise.all([
-    sucheGoogleEvents(query, apiKey),
-    sucheGoogleMaps(query, apiKey),
-    sucheGoogleWeb(query, apiKey),
-  ]);
-
-  const treffer: RechercheTreffer[] = [
-    ...(events.ok ? events.treffer : []),
-    ...(maps.ok ? maps.treffer : []),
-    ...(web.ok ? web.treffer : []),
-  ];
-
-  if (treffer.length === 0) {
-    return {
-      ok: false,
-      fehler: "Keine Ergebnisse gefunden (Google Events, Maps und Websuche).",
-    };
-  }
-
-  const quellen = [
-    events.ok ? "Google Events" : null,
-    maps.ok ? "Google Maps" : null,
-    web.ok ? "Websuche" : null,
-  ].filter((q): q is string => q !== null);
-
-  return {
-    ok: true,
-    treffer,
-    hinweis: `Kein Typ festgelegt - Treffer kombiniert aus: ${quellen.join(", ")}. Bitte pro Treffer die passende Kategorie prüfen/wählen.`,
-  };
-}
-
-// Findet neue Veranstalter über SerpApi anhand von Typ + Ort. Liefert eine
-// Trefferliste zur Auswahl, statt automatisch etwas anzulegen. Typ ist
-// optional ("" = alle Typen, z. B. wenn man eine gesehene Veranstaltung
-// gezielt sucht und die Kategorie erst nach dem Suchergebnis feststehen soll).
-export async function sucheVeranstalter(
-  typ: string,
-  ort: string,
-  zusatz: string
-): Promise<VeranstalterSucheResult> {
-  await requireFreigabe("akquise");
-  const apiKey = process.env.SERPAPI_KEY;
-  if (!apiKey) {
-    return {
-      ok: false,
-      fehler: "SERPAPI_KEY ist nicht konfiguriert (.env.local).",
-    };
-  }
-  if (!ort.trim()) {
-    return { ok: false, fehler: "Ort/Region ist ein Pflichtfeld." };
-  }
-
-  const query = [typ, zusatz, ort].filter((teil) => teil?.trim()).join(" ");
-
-  if (!typ) {
-    return sucheAutoAlleTypen(query, apiKey);
-  }
-
-  if (!EVENT_TYPEN.has(typ)) {
-    return sucheGoogleMaps(query, apiKey);
-  }
-
-  const events = await sucheGoogleEvents(query, apiKey);
-  if (events.ok || !events.leer) return events;
-
-  const web = await sucheGoogleWeb(query, apiKey);
-  if (web.ok) {
-    return {
-      ...web,
-      hinweis:
-        "Keine strukturierten Google-Events-Treffer - stattdessen normale Websuche. Termine ggf. nur im Textausschnitt erkennbar, bitte prüfen.",
-    };
-  }
-  return web;
-}
+// Die Veranstalter-Suche (SerpApi, Zeitraum, Umkreis) liegt in sucheActions.ts.
 
 export type VenueAusRechercheInput = {
   name: string;
@@ -925,6 +664,10 @@ export type VenueAusRechercheInput = {
   veranstaltungsdatum: string | null;
   strasse: string | null;
   bandFilter: string;
+  // Aus Google-Maps-Treffern direkt bekannt; sonst wird nach dem Anlegen
+  // über Straße + Ort geokodiert.
+  lat?: number | null;
+  lng?: number | null;
 };
 
 export type VenueAusRechercheResult =
@@ -991,16 +734,28 @@ export async function legeVenueAusRechercheAn(
   await requireFreigabe("akquise");
   const { data: vorhanden } = await supabase
     .from("venues")
-    .select("id")
+    .select("id, lat")
     .ilike("name", input.name)
     .maybeSingle();
 
   let venueId: string;
   let bereitsVorhanden: boolean;
+  const hatKoordinaten = input.lat != null && input.lng != null;
 
   if (vorhanden) {
     venueId = vorhanden.id;
     bereitsVorhanden = true;
+    // Bestehender Eintrag ohne Koordinaten: die aus dem Treffer mitnehmen.
+    if (vorhanden.lat == null && hatKoordinaten) {
+      await supabase
+        .from("venues")
+        .update({
+          lat: input.lat,
+          lng: input.lng,
+          geokodiert_am: new Date().toISOString(),
+        })
+        .eq("id", venueId);
+    }
   } else {
     const { data: venue, error } = await supabase
       .from("venues")
@@ -1014,6 +769,9 @@ export async function legeVenueAusRechercheAn(
         notizen: input.notizen,
         veranstaltungsdatum: input.veranstaltungsdatum,
         strasse: input.strasse,
+        lat: hatKoordinaten ? input.lat : null,
+        lng: hatKoordinaten ? input.lng : null,
+        geokodiert_am: hatKoordinaten ? new Date().toISOString() : null,
       })
       .select("id")
       .single();
@@ -1021,6 +779,9 @@ export async function legeVenueAusRechercheAn(
     if (error) return { ok: false, fehler: error.message };
     venueId = venue.id;
     bereitsVorhanden = false;
+    if (!hatKoordinaten) {
+      await geokodiereVenue(venueId, input.strasse, input.ort);
+    }
   }
 
   // Werbewidersprueche pruefen, BEVOR der Treffer einer Band zugeordnet wird:
@@ -1054,6 +815,47 @@ export async function legeVenueAusRechercheAn(
   revalidatePath("/pipeline");
 
   return { ok: true, venueId, bereitsVorhanden, sperrhinweis };
+}
+
+export type KoordinatenNachziehenResult = {
+  verarbeitet: number;
+  gefunden: number;
+  verbleibend: number;
+};
+
+// Ergänzt Koordinaten für Bestandsveranstalter, die vor Migration 0047
+// angelegt wurden (oder deren Geokodierung noch aussteht). Verarbeitet pro
+// Aufruf nur eine Handvoll, weil Nominatim 1 Anfrage/Sekunde erlaubt und eine
+// Server Action nicht minutenlang laufen soll - der Client ruft so lange nach,
+// bis `verbleibend` 0 ist.
+export async function ergaenzeFehlendeKoordinaten(): Promise<KoordinatenNachziehenResult> {
+  await requireFreigabe("akquise");
+  const PRO_AUFRUF = 6;
+
+  const { data: offen } = await supabase
+    .from("venues")
+    .select("id, strasse, ort")
+    .is("geokodiert_am", null)
+    .not("ort", "is", null)
+    .order("created_at")
+    .limit(PRO_AUFRUF + 1);
+
+  const liste = offen ?? [];
+  const jetzt = liste.slice(0, PRO_AUFRUF);
+  let gefunden = 0;
+  for (const venue of jetzt) {
+    const koordinaten = await geokodiereVenue(venue.id, venue.strasse, venue.ort);
+    if (koordinaten) gefunden += 1;
+  }
+
+  const { count } = await supabase
+    .from("venues")
+    .select("id", { count: "exact", head: true })
+    .is("geokodiert_am", null)
+    .not("ort", "is", null);
+
+  if (jetzt.length > 0) revalidatePath("/venues/suche");
+  return { verarbeitet: jetzt.length, gefunden, verbleibend: count ?? 0 };
 }
 
 // Wird vom Kanban-Board beim Drag & Drop aufgerufen, um nur den Status einer

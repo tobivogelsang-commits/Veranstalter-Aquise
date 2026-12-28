@@ -3,6 +3,15 @@
 // `npx supabase gen types typescript --project-id <ref> > src/lib/database.types.ts`
 // automatisch aktualisiert werden.
 
+// Beliebiger JSON-Wert (jsonb-Spalten ohne festes Schema, z. B. Caches).
+export type Json =
+  | string
+  | number
+  | boolean
+  | null
+  | { [key: string]: Json | undefined }
+  | Json[];
+
 export type Status =
   | "neu"
   | "recherchiert"
@@ -180,6 +189,12 @@ export interface Database {
           gig_ende: string | null;
           gig_ansprechpartner: GigAnsprechpartner[];
           gig_setliste_id: string | null;
+          // Koordinaten für die Umkreissuche (Migration 0047), per Geokodierung
+          // oder aus Google-Maps-Treffern. geokodiert_am = letzter Versuch,
+          // auch ein erfolgloser.
+          lat: number | null;
+          lng: number | null;
+          geokodiert_am: string | null;
           created_at: string;
           updated_at: string;
           user_id: string | null;
@@ -768,6 +783,33 @@ export interface Database {
           band_id: string;
         };
         Update: Partial<Database["public"]["Tables"]["sperrliste"]["Row"]>;
+        Relationships: [];
+      };
+      geo_cache: {
+        Row: {
+          schluessel: string;
+          lat: number | null;
+          lng: number | null;
+          anzeige: string | null;
+          erstellt_am: string;
+        };
+        Insert: Partial<Database["public"]["Tables"]["geo_cache"]["Row"]> & {
+          schluessel: string;
+        };
+        Update: Partial<Database["public"]["Tables"]["geo_cache"]["Row"]>;
+        Relationships: [];
+      };
+      recherche_cache: {
+        Row: {
+          schluessel: string;
+          antwort: Json;
+          erstellt_am: string;
+        };
+        Insert: Partial<Database["public"]["Tables"]["recherche_cache"]["Row"]> & {
+          schluessel: string;
+          antwort: Json;
+        };
+        Update: Partial<Database["public"]["Tables"]["recherche_cache"]["Row"]>;
         Relationships: [];
       };
       produktionen: {
