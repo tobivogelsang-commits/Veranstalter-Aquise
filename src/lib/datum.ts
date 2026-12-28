@@ -1,8 +1,10 @@
 // Extrahiert ein Datum aus Freitext-Terminangaben von Google Events (SerpApi
 // läuft mit hl=de/gl=de, liefert Termine daher meist im Format
 // "12. September 2026" oder "Sa., 12. Sept., 19:00 Uhr" - teils ohne Jahr,
-// teils englisch). Reine Heuristik zur Vorbefüllung; der Rohtext bleibt
-// zusätzlich in den Notizen erhalten, falls der Nutzer nachsehen/korrigieren muss.
+// teils englisch) und aus Websuche-Ausschnitten ("am 12. und 13. Juni 2027",
+// "07.08.2027 - 08.08.2027"). Reine Heuristik zur Vorbefüllung; der Rohtext
+// bleibt zusätzlich in den Notizen erhalten, falls der Nutzer nachsehen/
+// korrigieren muss.
 
 const MONATE: Record<string, number> = {
   jan: 0, januar: 0, january: 0,
@@ -19,6 +21,52 @@ const MONATE: Record<string, number> = {
   dez: 11, dezember: 11, dec: 11, december: 11,
 };
 
+type Kandidat = { index: number; tag: number; monat: number; jahr: number | null };
+
+// Sammelt alle plausiblen Datumsangaben im Text mit ihrer Position. Es wird
+// nicht beim ersten Fehlschlag aufgegeben: "am 12. und 13. Juni" liefert beim
+// naiven ersten Treffer den "Monat" "und" - erst der Blick auf alle Vorkommen
+// findet den echten Termin.
+function sammleKandidaten(text: string): Kandidat[] {
+  const kandidaten: Kandidat[] = [];
+
+  // Numerisch: "07.08.2027" (Bereich "07.08.2027 - 08.08.2027" -> erster Tag).
+  const numerisch = /(\d{1,2})\.(\d{1,2})\.(\d{4})/g;
+  let m: RegExpExecArray | null;
+  while ((m = numerisch.exec(text))) {
+    const tag = Number(m[1]);
+    const monat = Number(m[2]) - 1;
+    if (tag >= 1 && tag <= 31 && monat >= 0 && monat <= 11) {
+      kandidaten.push({ index: m.index, tag, monat, jahr: Number(m[3]) });
+    }
+  }
+
+  // Deutsch: "12. September 2026" / "12. Sept., 19:00 Uhr". Bei Bereichen
+  // ("Fr., 4. – So., 6. Sept.", "12. & 13. Juni", "12. und 13. Juni",
+  // "4. bis 6. Juni") wird bewusst der ERSTE Tag genommen (Beginn der
+  // Veranstaltung); Trenner, zweiter Tag und Wochentag dazwischen werden
+  // überlesen.
+  const deutsch =
+    /(\d{1,2})\.\s*(?:(?:[–-]|&|und|bis|\+)\s*[^\d]{0,20}?\d{1,2}\.\s*)?([A-Za-zÀ-ÿ]+)\.?\s*(\d{4})?/g;
+  while ((m = deutsch.exec(text))) {
+    const monat = MONATE[m[2].toLowerCase()];
+    const tag = Number(m[1]);
+    if (monat === undefined || tag < 1 || tag > 31) continue;
+    kandidaten.push({ index: m.index, tag, monat, jahr: m[3] ? Number(m[3]) : null });
+  }
+
+  // Englisch: "September 12, 2026" / "Sep 12".
+  const englisch = /([A-Za-zÀ-ÿ]+)\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s*(\d{4})?/g;
+  while ((m = englisch.exec(text))) {
+    const monat = MONATE[m[1].toLowerCase()];
+    const tag = Number(m[2]);
+    if (monat === undefined || tag < 1 || tag > 31) continue;
+    kandidaten.push({ index: m.index, tag, monat, jahr: m[3] ? Number(m[3]) : null });
+  }
+
+  return kandidaten.sort((a, b) => a.index - b.index);
+}
+
 export function extrahiereVeranstaltungsdatum(
   text: string | null | undefined,
   // Google Events zeigt nur kommende Termine - liegt der geratene Tag ohne
@@ -32,34 +80,9 @@ export function extrahiereVeranstaltungsdatum(
 ): string | null {
   if (!text) return null;
 
-  let tag: number;
-  let monatName: string;
-  let jahr: number | null;
-
-  // Deutsches Format: "12. September 2026" / "12. Sept., 19:00 Uhr" - bei
-  // Datumsbereichen ("Fr., 4. – So., 6. Sept.") wird bewusst der erste Tag
-  // genommen (Beginn der Veranstaltung), der zweite Tag + Wochentag dazwischen
-  // wird überlesen.
-  let treffer = text.match(
-    /(\d{1,2})\.\s*(?:[–-][^\d]{0,20}\d{1,2}\.\s*)?([A-Za-zÀ-ÿ]+)\.?\s*(\d{4})?/
-  );
-  if (treffer) {
-    tag = Number(treffer[1]);
-    monatName = treffer[2];
-    jahr = treffer[3] ? Number(treffer[3]) : null;
-  } else {
-    // Englisches Format: "September 12, 2026" / "Sep 12"
-    treffer = text.match(
-      /([A-Za-zÀ-ÿ]+)\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s*(\d{4})?/
-    );
-    if (!treffer) return null;
-    monatName = treffer[1];
-    tag = Number(treffer[2]);
-    jahr = treffer[3] ? Number(treffer[3]) : null;
-  }
-
-  const monat = MONATE[monatName.toLowerCase()];
-  if (monat === undefined || !tag || tag < 1 || tag > 31) return null;
+  const erster = sammleKandidaten(text)[0];
+  if (!erster) return null;
+  const { tag, monat, jahr } = erster;
 
   const heute = new Date();
   heute.setHours(0, 0, 0, 0);

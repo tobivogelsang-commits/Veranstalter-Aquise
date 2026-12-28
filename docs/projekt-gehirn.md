@@ -12,7 +12,7 @@ Sitzung (und jeden Menschen) lesbar. Es ist die „Landkarte"; Details stehen in
 > Pflege: Wenn ein Feature fertig ist oder eine wichtige Entscheidung fällt,
 > hier **eine Zeile** ergänzen. Kurz halten — dies ist ein Index, kein Roman.
 
-Letzte Aktualisierung: 2026-09-08
+Letzte Aktualisierung: 2026-12-28
 
 ---
 
@@ -58,6 +58,14 @@ Setup, Env-Variablen und Datenmodell: siehe `README.md`.
   Band**; Erkennung über E-Mail sowie Name+Ort. Wirkt in `sendeEmail` (Versand
   bricht ab) und in der Recherche (gesperrte Band wird nicht mehr zugeordnet).
   Kasten auf der Veranstalter-Seite + Übersicht unter `/sperrliste`.
+- **Zeitraum-/Umkreissuche (Migration 0047, 2026-12-28):** Suche hat Von/Bis +
+  Umkreis (10–200 km). Erst eigene DB (Entfernung, Status je Band, Vorjahres-
+  termine aufs Suchjahr projiziert), dann SerpApi (Monat im Suchtext, max. 3
+  Monate; Maps mit `ll`-Mittelpunkt). Koordinaten `venues.lat/lng` per
+  Nominatim (`geokodierung.ts`, 1 Anfrage/s, `geo_cache`) oder aus Maps-
+  Treffern; `recherche_cache` hält SerpApi-Antworten 7 Tage. Bestand per
+  Knopf „Koordinaten ergänzen" nachziehen. Code: `sucheActions.ts`,
+  `sucheHelpers.ts`, `geo.ts`.
 - **Produktion:** eigener Tab/Bereich.
 - **Team-App:** Push (Web-Push/VAPID), Dunkelmodus, Home-Screen-Icon,
   Urlaube/Abwesenheiten, Mitgliederverwaltung, Passwort-Anmeldung.
@@ -94,6 +102,10 @@ Setup, Env-Variablen und Datenmodell: siehe `README.md`.
 - **Protokoll bleibt lokal:** Migrationen werden **manuell** im Supabase-SQL-
   Editor ausgeführt (ein gemeinsames Projekt für lokal + Vercel).
 - **Grundsatz UI:** keine Zahlen/Platzhalter anzeigen, wo nichts eingetragen ist.
+- **Geokodierung über Nominatim statt Google** (2026-12-28): kostenlos, kein
+  Schlüssel, reicht für Umkreis per Luftlinie. Jede Anfrage wird gecacht (auch
+  „nicht gefunden"), Nachziehen läuft in Häppchen à 6 wegen 1 Anfrage/s.
+  Google Events kennt keine Datumsfilter → Monat im Suchtext, gedeckelt auf 3.
 - **Sperrliste gilt pro Band, nicht global** (Entscheidung 2026-09-08): Ein
   Widerspruch richtet sich gegen die Band, der er gegenüber geäußert wurde. Beim
   Kontakt wird aber angezeigt, wenn eine ANDERE Band dort abgewiesen wurde — so
@@ -113,7 +125,7 @@ Setup, Env-Variablen und Datenmodell: siehe `README.md`.
 - **Vercel** (Frontend/API) + **Supabase** (DB, ein Projekt für alle Umgebungen).
 - **Node 22.x** nötig.
 - **Migrationen manuell** in Supabase ausführen, bevor abhängiger Code live geht
-  (`supabase/migrations/`, aktuell bis 0046).
+  (`supabase/migrations/`, aktuell bis 0047).
 - **Mail-Passwörter verschlüsselt** (AES-256-GCM, `mailKrypto.ts`); Schlüssel
   `MAIL_VERSCHLUESSELUNG_KEY` in .env.local + Vercel-Env (identisch!). Bei
   Schlüsselverlust: neu erzeugen, Mail-Passwörter in den Einstellungen neu
@@ -130,6 +142,11 @@ Setup, Env-Variablen und Datenmodell: siehe `README.md`.
 - **DSGVO-Papierkram** (kein Code): Datenschutzhinweis in der Akquise-Mail,
   AVV mit den Dienstleistern, EU-Region prüfen, Löschkonzept. Mail-Passwörter
   sind seit 2026-08-22 verschlüsselt, die Sperrliste seit 2026-09-08 da.
+- **Tourplanung** (Konzept 2026-12-28, noch nicht gebaut): Seite „Touren" mit
+  Stationen (Datum + Veranstalter/Platzhalter), Zeitstrahl, Luftlinie/Fahrzeit
+  zwischen Stationen, Urlaube/Proben eingeblendet, Knopf „Lücke füllen" öffnet
+  die Zeitraum-/Umkreissuche vorbelegt. Tabellen `touren` + `tour_stationen`.
+  Später: Karte (Leaflet/OSM), Tourblatt-Druck, Team-App-Block.
 - **Suchtool** soll zusätzlich Plattenfirmen abdecken (noch nicht gescoped).
 - `bands.registrierung_offen` ist obsolet — geprüft 2026-09-07: nur noch in
   `database.types.ts` und Migration 0044; kein Code liest sie. Bei Gelegenheit
