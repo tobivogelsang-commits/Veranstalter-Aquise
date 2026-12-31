@@ -677,6 +677,26 @@ export function VenueSucheForm({
                       Website
                     </a>
                   )}
+                  {!treffer.website && treffer.infoLink && (
+                    <a
+                      href={treffer.infoLink}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="underline"
+                    >
+                      Tickets/Infos
+                    </a>
+                  )}
+                  <a
+                    href={`https://www.google.com/search?q=${encodeURIComponent(
+                      [treffer.title, treffer.adresse].filter(Boolean).join(" ")
+                    )}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="underline"
+                  >
+                    Bei Google suchen ↗
+                  </a>
                 </div>
               </div>
               <div className="flex shrink-0 flex-col items-end gap-2">

@@ -50,6 +50,9 @@ export type RechercheTreffer = {
   adresse: string | null;
   telefon: string | null;
   website: string | null;
+  // Ticket-/Info-Seite, falls Google Events keinen Link liefert. Nur zum
+  // Anklicken, wird bewusst nicht als Website gespeichert.
+  infoLink?: string | null;
   rating: number | null;
   reviews: number | null;
   datum: string | null;
@@ -133,6 +136,12 @@ async function serpApiAbruf(
   }
 }
 
+function ersatzLink(angaben?: { link?: string; link_type?: string }[]): string | null {
+  const gueltig = (angaben ?? []).filter((a) => /^https?:\/\//i.test(a.link ?? ""));
+  const info = gueltig.find((a) => a.link_type === "more info");
+  return (info ?? gueltig[0])?.link ?? null;
+}
+
 async function sucheGoogleEvents(query: string, apiKey: string): Promise<EngineErgebnis> {
   const url = new URL("https://serpapi.com/search.json");
   url.searchParams.set("engine", "google_events");
@@ -153,6 +162,7 @@ async function sucheGoogleEvents(query: string, apiKey: string): Promise<EngineE
     title?: string;
     address?: string[];
     link?: string;
+    ticket_info?: { link?: string; link_type?: string }[];
     date?: { when?: string; start_date?: string };
     venue?: { name?: string; rating?: number };
     description?: string;
@@ -164,6 +174,7 @@ async function sucheGoogleEvents(query: string, apiKey: string): Promise<EngineE
       adresse: Array.isArray(r.address) ? r.address.join(", ") : null,
       telefon: null,
       website: r.link ?? null,
+      infoLink: r.link ? null : ersatzLink(r.ticket_info),
       rating: typeof r.venue?.rating === "number" ? r.venue.rating : null,
       reviews: null,
       datum: r.date?.when ?? null,
